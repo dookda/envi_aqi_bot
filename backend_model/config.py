@@ -52,8 +52,8 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     
     # Air4Thai API Configuration
-    air4thai_station_api: str = "http://air4thai.pcd.go.th/forappV2/getAQI_JSON.php"
-    air4thai_history_api: str = "http://air4thai.com/forweb/getHistoryData.php"
+    air4thai_station_api: str = "https://air4thai.pcd.go.th/forappV2/getAQI_JSON.php"
+    air4thai_history_api: str = "https://air4thai.com/forweb/getHistoryData.php"
     api_request_timeout: int = 30
     api_retry_attempts: int = 3
     api_retry_delay: float = 1.0

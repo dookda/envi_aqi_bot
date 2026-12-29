@@ -13,10 +13,13 @@ Performance Optimizations:
 """
 
 import asyncio
+import ssl
+from pathlib import Path
 from datetime import datetime, timedelta
 from typing import List, Optional, Dict, Any, Tuple
 from dataclasses import dataclass
 
+import certifi
 import httpx
 import pandas as pd
 from sqlalchemy import text, func, case
@@ -27,6 +30,19 @@ from backend_model.config import settings
 from backend_model.logger import logger
 from backend_model.models import Station, AQIHourly, IngestionLog
 from backend_model.database import get_db_context
+
+
+def air4thai_ssl_context() -> ssl.SSLContext:
+    """
+    Full certificate checking, plus Let's Encrypt's public intermediate certificates.
+
+    Air4Thai does not send the intermediate for its own certificate (seen Dec 2026), so Python
+    cannot build the chain without them. Source: https://letsencrypt.org/certificates/
+    """
+    context = ssl.create_default_context(cafile=certifi.where())
+    context.load_verify_locations(
+        Path(__file__).resolve().parents[1] / "certs" / "letsencrypt-intermediates.pem")
+    return context
 
 
 @dataclass
@@ -91,7 +107,9 @@ class IngestionService:
                         max_keepalive_connections=10,
                         keepalive_expiry=30.0
                     ),
-                    http2=False  # Use HTTP/1.1 for compatibility
+                    http2=False,  # Use HTTP/1.1 for compatibility
+                    follow_redirects=True,
+                    verify=air4thai_ssl_context(),
                 )
             return self._client
 
@@ -538,9 +556,14 @@ class IngestionService:
                 "rh": func.coalesce(stmt.excluded.rh, AQIHourly.rh),
                 "bp": func.coalesce(stmt.excluded.bp, AQIHourly.bp),
                 "rain": func.coalesce(stmt.excluded.rain, AQIHourly.rain),
-                # CRITICAL: Set is_imputed to FALSE when real data arrives
+                # CRITICAL: Set is_imputed to FALSE when real PM2.5 arrives
                 # This ensures real data always takes priority over gap-filled data
-                "is_imputed": False,
+                # Only a measured PM2.5 clears it: gap filling writes PM2.5 only, and Air4Thai
+                # sends 0 for missing weather values, so a row can arrive without any PM2.5
+                "is_imputed": case(
+                    (stmt.excluded.pm25.isnot(None), False),
+                    else_=AQIHourly.is_imputed
+                ),
                 # Reset per-parameter imputation flags for parameters that got real data
                 "pm25_imputed": case(
                     (stmt.excluded.pm25.isnot(None), False),

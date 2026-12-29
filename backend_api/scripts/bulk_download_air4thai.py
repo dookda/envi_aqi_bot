@@ -15,6 +15,7 @@ Or run via Docker:
 from backend_model.logger import logger
 from backend_model.models import Station, AQIHourly
 from backend_model.database import get_db_context, engine
+from backend_api.services.ingestion import air4thai_ssl_context
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy import text
 import asyncio
@@ -31,7 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(
 
 
 # Air4Thai API Configuration
-AIR4THAI_HISTORY_API = "http://air4thai.com/forweb/getHistoryData.php"
+AIR4THAI_HISTORY_API = "https://air4thai.com/forweb/getHistoryData.php"
 PARAMS = "PM25,PM10,O3,CO,NO2,SO2,WS,WD,TEMP,RH,BP,RAIN"
 MAX_CONCURRENT_REQUESTS = 5  # Limit concurrent requests to avoid overwhelming the API
 REQUEST_TIMEOUT = 60  # Seconds
@@ -61,6 +62,8 @@ class BulkDownloader:
                 max_keepalive_connections=10,
                 keepalive_expiry=30.0
             ),
+            follow_redirects=True,
+            verify=air4thai_ssl_context(),
         )
         return self
 
