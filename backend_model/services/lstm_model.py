@@ -45,6 +45,23 @@ from backend_model.models import ModelTrainingLog
 from backend_model.database import get_db_context
 
 
+# Measured values only. Before 29 Dec 2026 many filled-in values lost their mark; they equal the logged value.
+MEASURED_PM25 = """
+    SELECT a.datetime, a.pm25 FROM aqi_hourly a
+    WHERE a.station_id = :station_id
+    AND a.pm25 IS NOT NULL
+    AND NOT COALESCE(a.is_imputed, FALSE)
+    AND NOT COALESCE(a.pm25_imputed, FALSE)
+    AND NOT EXISTS (
+        SELECT 1 FROM imputation_log i
+        WHERE i.station_id = a.station_id AND i.datetime = a.datetime
+        AND COALESCE(i.parameter, 'pm25') = 'pm25'
+        AND ABS(i.imputed_value - a.pm25) < 0.000001
+    )
+    ORDER BY a.datetime
+"""
+
+
 @dataclass
 class CachedModel:
     """Container for cached model and metadata"""
@@ -147,20 +164,12 @@ class LSTMModelService:
         Returns:
             Tuple of (X_train, y_train, scaler) or (None, None, None) if insufficient data
         """
-        # Fetch all non-null PM2.5 data ordered by datetime
-        result = db.execute(
-            text("""
-                SELECT datetime, pm25 FROM aqi_hourly
-                WHERE station_id = :station_id
-                AND pm25 IS NOT NULL
-                ORDER BY datetime
-            """),
-            {"station_id": station_id}
-        )
+        # A model must not learn from what a model filled in
+        result = db.execute(text(MEASURED_PM25), {"station_id": station_id})
         
         data = list(result)
         
-        if len(data) < self.sequence_length + 1:
+        if len(data) < max(self.sequence_length + 1, settings.min_training_records):
             logger.warning(f"Insufficient data for {station_id}: {len(data)} records")
             return None, None, None
         
@@ -424,6 +433,9 @@ class LSTMModelService:
             logger.debug(f"Loading model from disk for {station_id}")
             model = load_model(str(model_path))
             scaler = joblib.load(scaler_path)
+            if model_path.stat().st_mtime != current_mtime:  # replaced while loading: they may not belong together
+                current_mtime = model_path.stat().st_mtime
+                model, scaler = load_model(str(model_path)), joblib.load(scaler_path)
             
             # Cache the loaded model
             with self._cache_lock:

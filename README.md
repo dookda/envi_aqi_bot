@@ -26,7 +26,7 @@ A full-stack air quality monitoring platform for Thailand (Air4Thai network). It
                                                   └───────────────┘ └───────┘ └──────────────┘
 ```
 
-The **api** service runs the hourly ingest → detect → impute → quality-check pipeline itself with `apscheduler`. Models are loaded when gaps are filled and released afterwards. The separate **scheduler** service is only for first-time setup: running both does every job twice.
+The **api** service runs the hourly ingest → detect → impute → quality-check pipeline itself with `apscheduler`. Models are loaded when gaps are filled and released afterwards. Every Sunday at 03:00 `backend_model/services/retrain.py` trains new models on measured values only and installs one only if it beats the old model on the last 7 days (the old one is kept in `models/pm25/previous/`, the results in `models/pm25/retrain.json`). The separate **scheduler** service is only for first-time setup: running both does every job twice.
 
 ## Services (Docker Compose)
 

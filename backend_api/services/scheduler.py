@@ -10,6 +10,9 @@ Best Practices Implementation:
 """
 
 import asyncio
+import json
+import os
+import sys
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any, Callable
 from dataclasses import dataclass, field
@@ -378,35 +381,27 @@ class SchedulerService:
         logger.info("Starting weekly model retraining")
         
         try:
-            # Get all stations and retrain models
-            from backend_model.services.lstm_model import lstm_service
+            # A process of its own at low priority: training takes hours and must not slow the API down.
+            # A new model replaces the old one only if it is more accurate; see retrain.py.
+            process = await asyncio.create_subprocess_exec(
+                "nice", "-n", "19", sys.executable, "-m", "backend_model.services.retrain",
+                stdout=asyncio.subprocess.PIPE,
+                env={**os.environ, "OMP_NUM_THREADS": "2", "TF_NUM_INTRAOP_THREADS": "2", "TF_NUM_INTEROP_THREADS": "1"},
+            )
+            try:
+                output, _ = await process.communicate()
+            finally:
+                if process.returncode is None:  # the API is stopping
+                    process.kill()
+            if process.returncode:
+                raise RuntimeError(f"retraining ended with code {process.returncode}")
             
-            with get_db_context() as db:
-                from backend_model.models import Station
-                stations = db.query(Station).all()
-                station_ids = [s.station_id for s in stations]
-            
-            trained_count = 0
-            for station_id in station_ids:
-                try:
-                    success = await lstm_service.train_model(station_id)
-                    if success:
-                        trained_count += 1
-                except Exception as e:
-                    logger.warning(f"Failed to retrain model for {station_id}: {e}")
-                
-                # Small delay between training
-                await asyncio.sleep(0.5)
-            
+            result.details = json.loads(output.decode().strip().splitlines()[-1])
             result.status = JobStatus.COMPLETED
             result.completed_at = datetime.now()
-            result.records_processed = trained_count
-            result.details = {
-                "total_stations": len(station_ids),
-                "models_trained": trained_count,
-            }
+            result.records_processed = result.details.get("replaced", 0)
             
-            logger.info(f"Retraining completed: {trained_count}/{len(station_ids)} models")
+            logger.info(f"Retraining completed: {result.details}")
             
         except Exception as e:
             result.status = JobStatus.FAILED
