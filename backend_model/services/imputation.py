@@ -7,6 +7,7 @@ Handles:
 - Logging imputation events for auditability
 """
 
+from bisect import bisect_left
 from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any, Tuple
 
@@ -20,7 +21,7 @@ from backend_model.config import settings
 from backend_model.logger import logger
 from backend_model.models import AQIHourly, ImputationLog
 from backend_model.database import get_db_context
-from backend_model.services.lstm_model import lstm_model_service
+from backend_model.services.lstm_model import MEASURED_PM25, lstm_model_service
 
 
 class ImputationService:
@@ -787,6 +788,58 @@ class ImputationService:
         
         return rolled_back
     
+    def simple_values(self, measured: List[Tuple[datetime, float]], missing: List[datetime]) -> List[Dict[str, Any]]:
+        """
+        Values for short gaps, only ever from measured ones: a straight line between the hours on both
+        sides (up to medium_gap_threshold missing hours), or the last hour repeated (up to short_gap_threshold).
+        """
+        hour, times, out = timedelta(hours=1), [t for t, _ in measured], []
+        for target in missing:
+            i = bisect_left(times, target)
+            if i == 0:
+                continue
+            (before, low), after = measured[i - 1], measured[i] if i < len(measured) else None
+            if after and after[0] - before <= hour * (self.medium_gap_threshold + 1):
+                value, method, end = low + (after[1] - low) * ((target - before) / (after[0] - before)), "linear", after[0]
+            elif target - before <= hour * self.short_gap_threshold:
+                value, method, end = low, "forward_fill", before
+            else:
+                continue
+            out.append({"datetime": target, "pm25": float(value), "method": method, "window_start": before, "window_end": end})
+        return out
+
+    def fill_without_model(
+        self,
+        station_id: str,
+        start_datetime: Optional[datetime] = None,
+        end_datetime: Optional[datetime] = None
+    ) -> Dict[str, Any]:
+        """Fill the short gaps of a station that has no model, marked as imputed like all others"""
+        with get_db_context() as db:
+            missing = self.find_missing_timestamps(db, station_id, start_datetime, end_datetime)
+            measured = [(r[0], r[1]) for r in db.execute(text(MEASURED_PM25), {"station_id": station_id})] if missing else []
+            values = self.simple_values(measured, missing)
+            for x in values:
+                version = f"{x['method']}_v1.0"
+                db.execute(
+                    text("""
+                        UPDATE aqi_hourly
+                        SET pm25 = :pm25, is_imputed = TRUE, model_version = :model_version
+                        WHERE station_id = :station_id AND datetime = :datetime AND pm25 IS NULL
+                    """),
+                    {"pm25": x["pm25"], "station_id": station_id, "datetime": x["datetime"], "model_version": version}
+                )
+                db.add(ImputationLog(
+                    station_id=station_id, datetime=x["datetime"], imputed_value=x["pm25"],
+                    input_window_start=x["window_start"], input_window_end=x["window_end"], model_version=version
+                ))
+        if values:
+            logger.info(f"Filled {len(values)} short gaps for {station_id} without a model")
+        return {
+            "station_id": station_id, "status": "completed", "mode": "simple", "total_missing": len(missing),
+            "imputed_count": len(values), "skipped_count": len(missing) - len(values)
+        }
+
     def impute_station_gaps_batch(
         self,
         station_id: str,
@@ -810,18 +863,10 @@ class ImputationService:
         import time
         start_time = time.time()
         
-        # Ensure model exists
+        # Without a model only short gaps are filled, from measured values. The weekly retraining
+        # gives the station a model once there is enough data and the model proves useful.
         if not lstm_model_service.model_exists(station_id):
-            logger.info(f"Training model for {station_id} before imputation")
-            train_result = lstm_model_service.train_model(station_id)
-            
-            if train_result.get("status") == "failed":
-                return {
-                    "station_id": station_id,
-                    "status": "failed",
-                    "reason": "model_training_failed",
-                    "imputed_count": 0
-                }
+            return self.fill_without_model(station_id, start_datetime, end_datetime)
         
         # Load model ONCE (cached)
         model, scaler = lstm_model_service.load_model(station_id)

@@ -226,4 +226,5 @@ git_docker.txt
 
 # Written by the weekly retraining
 models/**/previous/
+models/**/disabled-*/
 models/**/retrain.json
