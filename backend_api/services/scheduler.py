@@ -22,6 +22,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from backend_model.logger import logger
 from backend_model.config import settings
 from backend_api.services.ingestion import ingestion_service
+from backend_model.services.lstm_model import lstm_model_service
 from backend_model.services.pipeline import pipeline_service
 from backend_model.database import get_db_context
 
@@ -222,7 +223,8 @@ class SchedulerService:
             gaps_filled = 0
             try:
                 logger.info("Scanning for gaps and filling with trained models...")
-                impute_result = await pipeline_service.run_imputation_only()
+                # In a thread of its own: it takes minutes and would freeze the API meanwhile
+                impute_result = await asyncio.to_thread(lambda: asyncio.run(pipeline_service.run_imputation_only()))
                 gaps_filled = impute_result.get("total_imputed", 0)
                 
                 if gaps_filled > 0:
@@ -233,6 +235,8 @@ class SchedulerService:
             except Exception as impute_error:
                 logger.warning(f"Gap imputation after ingestion failed: {impute_error}")
                 # Don't fail the whole job if imputation fails
+            finally:
+                lstm_model_service.release_memory()  # not needed again until the next hour
             
             result.status = JobStatus.COMPLETED
             result.completed_at = datetime.now()

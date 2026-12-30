@@ -12,6 +12,8 @@ Performance Optimizations:
 - Thread-safe cache access
 """
 
+import ctypes
+import gc
 import os
 import time
 import threading
@@ -70,6 +72,7 @@ class LSTMModelService:
         self._model_cache: Dict[str, CachedModel] = {}
         self._cache_lock = threading.Lock()
         self._cache_ttl_seconds = 3600  # 1 hour cache TTL
+        self._cache_max_models = 8  # jobs go through ~100 stations one by one: keeping them all took 2 GB
         
         # Configure GPU memory growth if available
         self._configure_gpu()
@@ -424,6 +427,8 @@ class LSTMModelService:
             
             # Cache the loaded model
             with self._cache_lock:
+                while len(self._model_cache) >= self._cache_max_models:
+                    del self._model_cache[next(iter(self._model_cache))]  # the one loaded first
                 self._model_cache[station_id] = CachedModel(
                     model=model,
                     scaler=scaler,
@@ -455,6 +460,15 @@ class LSTMModelService:
                 self._model_cache.clear()
                 logger.info(f"Cleared entire model cache ({count} models)")
     
+    def release_memory(self) -> None:
+        """Drop the cached models and give their memory back to the system (glibc keeps it otherwise)."""
+        self.clear_model_cache()
+        gc.collect()
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except (OSError, AttributeError):  # not glibc
+            pass
+
     def get_cache_stats(self) -> Dict[str, Any]:
         """Get cache statistics"""
         with self._cache_lock:

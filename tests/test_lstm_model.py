@@ -91,3 +91,24 @@ class TestPrediction:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_the_cache_stays_small_and_can_be_released(tmp_path, monkeypatch):
+    """Keeping a model per station in memory took 2 GB."""
+    from backend_model.services import lstm_model
+
+    service = lstm_model.LSTMModelService()
+    service.models_dir = tmp_path
+    monkeypatch.setattr(lstm_model, "load_model", lambda path: object())
+    monkeypatch.setattr(lstm_model.joblib, "load", lambda path: object())
+    stations = [f"s{i}" for i in range(service._cache_max_models + 3)]
+    for station in stations:
+        service.get_model_path(station).touch()
+        service.get_scaler_path(station).touch()
+        assert service.load_model(station)[0] is not None
+
+    assert list(service._model_cache) == stations[3:]
+    kept = service.load_model(stations[-1])[0]
+    assert kept is service.load_model(stations[-1])[0]
+    service.release_memory()
+    assert service._model_cache == {}

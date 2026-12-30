@@ -26,7 +26,7 @@ A full-stack air quality monitoring platform for Thailand (Air4Thai network). It
                                                   └───────────────┘ └───────┘ └──────────────┘
 ```
 
-An `apscheduler`-driven **scheduler** service runs the hourly ingest → detect → impute → quality-check pipeline independently of the API container.
+The **api** service runs the hourly ingest → detect → impute → quality-check pipeline itself with `apscheduler`. Models are loaded when gaps are filled and released afterwards. The separate **scheduler** service is only for first-time setup: running both does every job twice.
 
 ## Services (Docker Compose)
 
@@ -35,7 +35,7 @@ An `apscheduler`-driven **scheduler** service runs the hourly ingest → detect 
 | `postgres` | `postgis/postgis:16-3.4` | Primary datastore (stations, hourly readings, logs, users) | 5433→5432 (internal) |
 | `api` | `./Dockerfile` | FastAPI backend — REST API, auth, AI chat, uploads, CCTV detection | 8000 |
 | `frontend` | `./frontend/Dockerfile` | React SPA built with Vite, served by Nginx | 5800→80 |
-| `scheduler` | `./Dockerfile` (`backend_api.scheduler`) | Runs the automated hourly pipeline | — |
+| `scheduler` | `./Dockerfile` (`backend_api.scheduler`) | First-time setup only (`--profile setup`): history backfill and initial training | — |
 | `ollama` | `ollama/ollama` | Local LLM (`qwen3:1.7b`) for the AI chatbot | internal only |
 | `data-prep` | `./backend_dataprepare/Dockerfile` | Isolated microservice for CSV preprocessing/upload preview | internal only |
 
@@ -134,9 +134,11 @@ cp .env.example .env      # edit values as needed
 docker-compose up -d
 ```
 
-On first boot the stack auto-downloads the Ollama model, backfills ~30 days of Air4Thai history, and trains initial LSTM models — watch progress with:
+On first boot the stack auto-downloads the Ollama model. To backfill ~30 days of Air4Thai history and train the initial LSTM models, run the setup service once and stop it when training is complete:
 
 ```bash
+docker-compose --profile setup up -d scheduler
+docker-compose --profile setup stop scheduler   # after "INITIAL MODEL TRAINING COMPLETE"
 docker logs -f aqi_scheduler
 docker logs -f aqi_ollama
 ```
@@ -153,7 +155,7 @@ python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 docker-compose up -d postgres          # DB only
 uvicorn backend_api.main:app --reload
-python -m backend_api.scheduler        # in a second terminal
+python -m backend_api.scheduler        # first-time setup only, in a second terminal
 
 cd frontend && npm install && npm run dev
 ```

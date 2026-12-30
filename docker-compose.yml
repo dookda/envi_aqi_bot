@@ -90,8 +90,12 @@ services:
     networks:
       - aqi_network
 
-  # Scheduler service for automated data ingestion and imputation
+  # First-time setup only: 30-day history and training of missing models.
+  # The api service runs the same hourly, daily and weekly jobs, so running both did
+  # everything twice and used 2 GB more memory. Start it by hand when needed, then stop it:
+  #   docker compose --profile setup up scheduler
   scheduler:
+    profiles: [ "setup" ]
     build:
       context: .
       dockerfile: Dockerfile
